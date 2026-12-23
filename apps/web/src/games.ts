@@ -299,7 +299,7 @@ export const GAME_ENTRIES: GameEntry[] = [
     scene: (app, ui, hooks) => new TrickScene(app, ui, schafUi, hooks),
   },
   {
-    id: "holdem", players: [2, 3, 4, 5, 6],
+    id: "holdem", players: [2, 3, 4, 5, 6, 7, 8, 9, 10],
     def: { id: "holdem", rules: Holdem, config: holdemCfg, makeBot: (spec) => withLevel(createHoldemBot(spec.name ? pickPersona() : undefined), spec.level) },
     scene: (app, ui, hooks) => new HoldemScene(app, ui, hooks),
   },

@@ -77,7 +77,7 @@ function raiseRange(s: HoldemState, seat: Seat) {
 }
 
 export const Holdem: GameRules<HoldemConfig, HoldemState, Move, View, Ev> = {
-  id: "holdem", minSeats: 2, maxSeats: 9,
+  id: "holdem", minSeats: 2, maxSeats: 10,
 
   setup(config, seats, rng) {
     const s: HoldemState = { stacks: Array(seats).fill(config.stack), hole: [], community: [], deck: [], dealer: seats - 1, phase: "preflop", bets: [], total: [], folded: [], allIn: [], out: Array(seats).fill(false),

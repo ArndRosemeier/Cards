@@ -14,6 +14,8 @@ import { setTableTheme, preloadBackgrounds, preloadCardArt, BACKS, getBack, setB
 import { getLang, setLang, t } from "./i18n.ts";
 import { Rng } from "@cards/engine";
 import { cardsInMove, hintText } from "./hint.ts";
+import { getTrainerMode, setTrainerMode, showTrainerMenu, type TrainerMode } from "./trainer.ts";
+import { tt } from "./trainerText.ts";
 import { getStats, recordResult, resetStats } from "./stats.ts";
 import { VERSION, BUILD_SHA, BUILD_DATE } from "./version.ts";
 import { CHANGELOG } from "./changelog.ts";
@@ -25,7 +27,7 @@ type Session = OnlineSession<any, any, any, any, any>;
 let gameId = savedGame((id) => !!entryOf(id)) ?? "maumau";
 const ui = document.getElementById("ui")!;
 const ALL_BOTS = ["Anna", "Ben", "Clara", "Dario", "Eva", "Finn", "Gina", "Hugo", "Ines", "Jonas", "Kira", "Leo"];
-const pickBotNames = () => ALL_BOTS.map((n) => ({ n, r: Math.random() })).sort((a, b) => a.r - b.r).map((x) => x.n).slice(0, 6);
+const pickBotNames = () => ALL_BOTS.map((n) => ({ n, r: Math.random() })).sort((a, b) => a.r - b.r).map((x) => x.n);
 const q = new URLSearchParams(location.search);
 const fast = !!q.get("fast");
 const KEY = import.meta.env.VITE_GAMEHUB_KEY, HUB_URL = import.meta.env.VITE_GAMEHUB_URL;
@@ -203,6 +205,7 @@ function showMenu() {
       <div class="row"><label>${t("computer")}</label><div class="seg" id="lv">${[0, 1].map((l) => `<button class="${savedLevel() === l ? "sel" : ""}" data-lv="${l}">${t(l ? "lvNormal" : "lvEasy")}</button>`).join("")}</div></div>
       <div class="row"><label>${t("volume")}</label><div id="volslot" class="volinline"></div></div>
       <div class="row"><label>${t("botPaceRow")}</label><div id="paceslot" class="volinline"></div></div>
+      ${gameId === "holdem" ? `<div class="row"><label>🎓 ${tt("title")}</label><div class="seg" id="trn">${(["off", "coach", "quiz"] as const).map((k) => `<button class="${getTrainerMode() === k ? "sel" : ""}" data-m="${k}" title="${k === "coach" ? tt("modeCoach") : k === "quiz" ? tt("modeQuiz") : ""}">${k === "off" ? tt("off") : tt(k === "coach" ? "modeCoachS" : "modeQuizS")}</button>`).join("")}</div></div>` : ""}
       ${langRow()}
       <div class="row"><label>${t("fourColor")}</label><div class="seg" id="fc"><button class="${getFourColor() ? "" : "sel"}" data-v="0">${t("off")}</button><button class="${getFourColor() ? "sel" : ""}" data-v="1">${t("on")}</button></div></div>
       <div class="row"><label>${t("cardBack")}</label><div class="seg backs" id="bk">${BACKS.map((b) => `<button class="${getBack() === b ? "sel" : ""}" data-b="${b}"><img src="cards/${b}.webp" alt=""></button>`).join("")}</div></div>
@@ -210,6 +213,7 @@ function showMenu() {
     (w.querySelector("#stats") as HTMLButtonElement).onclick = showStats;
     (w.querySelector("#ver") as HTMLButtonElement).onclick = (e) => { showWhatsNew(); markVersionSeen(); (e.currentTarget as HTMLElement).querySelector("i")?.remove(); };
     (w.querySelector("#rules") as HTMLButtonElement).onclick = () => showRules(ui, gameId, t(gameId), t("close"));
+    w.querySelectorAll<HTMLButtonElement>("#trn button").forEach((b) => (b.onclick = () => { setTrainerMode(b.dataset.m as TrainerMode); w.querySelectorAll("#trn button").forEach((x) => x.classList.toggle("sel", x === b)); }));
     w.querySelectorAll<HTMLButtonElement>("#lv button").forEach((b) => (b.onclick = () => { saveLevel(Number(b.dataset.lv)); w.querySelectorAll("#lv button").forEach((x) => x.classList.toggle("sel", x === b)); }));
     const nm = () => (name = (w.querySelector("#nm") as HTMLInputElement).value.trim());
     w.querySelectorAll<HTMLButtonElement>("#pl button").forEach((b) => (b.onclick = () => { nm(); players = Number(b.dataset.n); saveCount("players", gameId, players); render(); }));
@@ -252,6 +256,7 @@ const addHandHistoryButton = () => {
   if (gameId !== "holdem") return;
   const hud = document.querySelector<HTMLElement>(".hud"); if (!hud || hud.querySelector("#hhbtn")) return;
   const b = document.createElement("button"); b.className = "btn"; b.id = "hhbtn"; b.title = t("hh"); b.textContent = "📜"; b.onclick = showHandHistory; hud.insertBefore(b, hud.querySelector("#rulesbtn"));
+  const tb = document.createElement("button"); tb.className = "btn"; tb.id = "trbtn"; tb.title = tt("menuTitle"); tb.textContent = "🎓"; tb.onclick = () => showTrainerMenu(ui); hud.insertBefore(tb, hud.querySelector("#hintbtn"));
 };
 
 function showStats() {

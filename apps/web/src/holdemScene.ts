@@ -10,6 +10,7 @@ import { tableTexture } from "./cardart.ts";
 import { t, getLang } from "./i18n.ts";
 import { attachAmbience } from "./ambience.ts";
 import { cover } from "./geo.ts";
+import { TrainerUI, trainerGutter, getTrainerMode } from "./trainer.ts";
 import type { GameScene, SceneHooks } from "./trickScene.ts";
 
 import { pickGeo, viewSize, type Geo } from "./geo.ts";
@@ -49,7 +50,7 @@ function chipStack(amount: number): Container {
   return c;
 }
 
-interface SeatUi { plate: Container; name: Text; stack: Text; status: Text; ring: Graphics; cards: CardView[]; betSpot: { x: number; y: number }; betNode: Container; pos: { x: number; y: number }; handLabel: Text }
+interface SeatUi { plate: Container; read: Text; name: Text; stack: Text; status: Text; ring: Graphics; cards: CardView[]; betSpot: { x: number; y: number }; betNode: Container; pos: { x: number; y: number }; handLabel: Text }
 
 /** Hole cards shown at the showdown of the current hand, kept outside the scene so that a rebuilt table (turned device) still shows them. */
 const REVEALED = new Map<number, { cards: Card[]; hand: string }>();
@@ -67,11 +68,14 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
   private running = false; private ready = false; private busy = true; private destroyed = false; private finished = false;
   private view: View | null = null; private legal: Move[] = [];
   private handDone = false;
+  /** nine or ten players on a phone held upright: smaller name plates and cards for the opponents */
+  private get compact() { return this.geo.portrait && this.n >= 8; }
   private me = 0; private n = 0; private names: string[] = [];
   private controls = document.createElement("div"); private banner = document.createElement("div"); private board = document.createElement("div");
   private readonly geo: Geo = pickGeo(viewSize().w, viewSize().h);
   private readonly app: Application; private readonly ui: HTMLElement; private readonly hooks: SceneHooks<Move>;
   private raiseTo = 0;
+  private trainer: TrainerUI;
 
   constructor(app: Application, ui: HTMLElement, hooks: SceneHooks<Move>) {
     this.app = app; this.ui = ui; this.hooks = hooks; setGeo(this.geo);
@@ -85,12 +89,14 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
     this.layerB.addChild(this.dealerBtn);
     this.controls.className = "hcontrols"; this.banner.className = "banner hbanner"; this.banner.style.display = "none"; this.board.className = "board hboard";
     ui.append(this.controls, this.banner, this.board);
+    this.trainer = new TrainerUI(ui, this.geo.portrait); this.trainer.onMode = () => { this.resize(); this.updateReads(); };
     this.resize(); window.addEventListener("cards:resize", this.onResize);
   }
   private onResize = () => this.resize();
   private resize() {
-    const w = this.app.screen.width, h = this.app.screen.height, g = this.geo, s = Math.min(w / g.W, h / g.H);
-    this.world.scale.set(s); this.world.position.set((w - g.W * s) / 2, (h - g.H * s) / 2); cover(this.bg, w, h);
+    const w = this.app.screen.width, h = this.app.screen.height, g = this.geo, gut = trainerGutter(g.portrait, w), s = Math.min((w - gut) / g.W, h / g.H);
+    this.world.scale.set(s); this.world.position.set(gut + (w - gut - g.W * s) / 2, (h - g.H * s) / 2); cover(this.bg, w, h);
+    document.body.classList.toggle("coachgut", gut > 0);
     document.body.classList.toggle("portrait", g.portrait);
   }
   private bubbles = new Map<number, Container>();
@@ -111,7 +117,7 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
   emote(seat: number, id: string) { const sp = this.seats[seat]; if (sp) popEmote(this.layerFx, sp.plate.position.x, sp.plate.position.y, id); }
   destroy() {
     document.body.classList.remove("portrait"); this.destroyed = true; window.removeEventListener("cards:resize", this.onResize); gsap.killTweensOf("*");
-    this.controls.remove(); this.banner.remove(); this.board.remove(); this.app.stage.removeChildren();
+    this.trainer.destroy(); document.body.classList.remove("coachgut"); this.controls.remove(); this.banner.remove(); this.board.remove(); this.app.stage.removeChildren();
   }
   private drawTable() {
     const g = this.tableG;
@@ -126,7 +132,7 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
   get portraitLayout() { return this.geo.portrait; }
   receive(u: Update<View, Move, Ev>) {
     for (const ev of u.events) { if (ev.t === "newHand") REVEALED.clear(); else if (ev.t === "show") REVEALED.set(ev.seat, { cards: ev.cards.slice(), hand: ev.hand }); }
-    this.queue.push(u); void this.drain();
+    this.trainer.observe(u); this.queue.push(u); void this.drain();
   }
   private async drain() {
     if (this.running) return; this.running = true;
@@ -144,10 +150,16 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
     if (this.view?.over && !this.finished && !this.destroyed) { this.finished = true; this.hooks.onFinished(this.view.stacks.findIndex((x) => x > 0), this.names, this.me, this.view.stacks.slice()); }
   }
 
+  /** Seats are spread at equal distances along the table's rim (not at equal angles), so that ten players do not crowd the short sides. */
   private seatPos(seat: number) {
-    const rel = (seat - this.me + this.n) % this.n;
-    const th = (rel / this.n) * Math.PI * 2;
-    return { x: TABLE.x - Math.sin(th) * (TABLE.rx - K.seatIn), y: TABLE.y + Math.cos(th) * (TABLE.ry - 20), th };
+    const rel = (seat - this.me + this.n) % this.n, rx = TABLE.rx - K.seatIn, ry = TABLE.ry - (this.compact ? 85 : 20), cy = TABLE.y - (this.compact ? 25 : 0);
+    let th = (rel / this.n) * Math.PI * 2;
+    if (this.n >= 7 && rel > 0) {
+      const steps = 720, arc = [0]; for (let i = 1; i <= steps; i++) { const a = ((i - 0.5) / steps) * Math.PI * 2; arc.push(arc[i - 1]! + Math.hypot(rx * Math.cos(a), ry * Math.sin(a))); }
+      const target = (rel / this.n) * arc[steps]!; let i = 1; while (i < steps && arc[i]! < target) i++;
+      th = ((i - 1 + (target - arc[i - 1]!) / Math.max(1e-6, arc[i]! - arc[i - 1]!)) / steps) * Math.PI * 2;
+    }
+    return { x: TABLE.x - Math.sin(th) * rx, y: cy + Math.cos(th) * ry, th };
   }
   private setup(u: Update<View, Move, Ev>) {
     this.me = u.view.you as number; this.n = u.view.stacks.length; this.names = u.seats.map((s) => s.name);
@@ -155,24 +167,26 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
     this.disp.stacks = u.view.stacks.map((x, i) => (first ? x + u.view.bets[i]! : x)); this.disp.bets = first ? Array(this.n).fill(0) : u.view.bets.slice(); this.disp.pot = first ? 0 : u.view.pot - u.view.bets.reduce((a, b) => a + b, 0);
     for (let s = 0; s < this.n; s++) {
       const p = this.seatPos(s); const mine = s === this.me;
-      const plate = new Container(); plate.position.set(p.x, mine ? K.ownPlateY : p.y + (p.y < TABLE.y ? 62 : -62));
+      const plate = new Container(); plate.position.set(p.x, mine ? K.ownPlateY : p.y + (p.y < TABLE.y ? 1 : -1) * (this.compact ? 36 : 62)); if (this.compact && !mine) plate.scale.set(0.78);
       const box = new Graphics().roundRect(-100, -34, 200, 68, 20).fill({ color: 0x000000, alpha: 0.6 }).stroke({ width: 2, color: 0xe8c66a, alpha: 0.6 });
       const ring = new Graphics().roundRect(-106, -40, 212, 80, 24).stroke({ width: 4, color: 0xffe08a }); ring.alpha = 0;
+      const read = new Text({ text: "", style: { fill: "#b9c9bd", fontSize: 15, fontWeight: "600", fontFamily: "Segoe UI, sans-serif" } }); read.anchor.set(1, 0.5); read.position.set(92, -25);
       const name = new Text({ text: mine ? t("you") : this.names[s]!, style: { fill: "#f4efe4", fontSize: 21, fontWeight: "600", fontFamily: "Segoe UI, sans-serif" } }); name.anchor.set(0.5); name.position.set(0, -12);
       const stack = new Text({ text: "", style: { fill: "#e8c66a", fontSize: 22, fontWeight: "700", fontFamily: "Segoe UI, sans-serif" } }); stack.anchor.set(0.5); stack.position.set(0, 12);
       const status = new Text({ text: "", style: { fill: "#ffe08a", fontSize: 20, fontWeight: "700", fontFamily: "Segoe UI, sans-serif", stroke: { color: "#000", width: 4 } } }); status.anchor.set(0.5); status.position.set(0, mine ? -52 : 52);
       const handLabel = new Text({ text: "", style: { fill: "#fff", fontSize: 20, fontWeight: "700", fontFamily: "Segoe UI, sans-serif", stroke: { color: "#000", width: 4 } } }); handLabel.anchor.set(0.5); handLabel.position.set(0, mine ? -78 : 76);
-      plate.addChild(ring, box, name, stack, status, handLabel); this.layerA.addChild(plate);
+      plate.addChild(ring, box, name, read, stack, status, handLabel); this.layerA.addChild(plate);
       const bx = p.x + (TABLE.x - p.x) * 0.38, by = p.y + (TABLE.y + 10 - p.y) * 0.4 + (mine ? -40 : 0);
       const betNode = new Container(); betNode.position.set(bx, by); this.layerA.addChild(betNode);
-      this.seats[s] = { plate, name, stack, status, ring, cards: [], betSpot: { x: bx, y: by }, betNode, pos: { x: p.x, y: p.y }, handLabel };
+      this.seats[s] = { plate, read, name, stack, status, ring, cards: [], betSpot: { x: bx, y: by }, betNode, pos: { x: p.x, y: p.y }, handLabel };
     }
   }
 
   private holeSlot(seat: number, i: number) {
     const mine = seat === this.me, sp = this.seats[seat]!;
     if (mine) return { x: TABLE.x + (i - 0.5) * K.ownDX, y: K.ownY, rot: (i - 0.5) * 0.12, scale: K.ownScale };
-    return { x: sp.pos.x + (i - 0.5) * 46, y: sp.pos.y + (sp.pos.y < TABLE.y ? -12 : 12), rot: (i - 0.5) * 0.15, scale: 0.42 };
+    const c = this.compact;
+    return { x: sp.pos.x + (i - 0.5) * (c ? 36 : 46), y: sp.pos.y + (sp.pos.y < TABLE.y ? -12 : 12), rot: (i - 0.5) * 0.15, scale: c ? 0.34 : 0.42 };
   }
   private mk(id: Card | null, up: boolean, at = DECK) { const cv = new CardView(id, up); cv.position.set(at.x, at.y); cv.scale.set(0.4); this.layerB.addChild(cv); return cv; }
   private async fly(cv: CardView, to: { x: number; y: number; rot: number; scale: number }, d = 0.5) {
@@ -318,13 +332,20 @@ export class HoldemScene implements GameScene<Update<View, Move, Ev>> {
     this.refresh();
   }
 
-  private send(m: Move) { if (this.busy) return; this.busy = true; this.legal = []; this.refresh(); this.hooks.submit(m); }
+  /** observed habits next to the opponents' names while the trainer is on: V = % of hands played, P = % raised before the flop */
+  private updateReads() {
+    const on = getTrainerMode() !== "off";
+    this.seats.forEach((sp, i) => { const r = on && i !== this.me ? this.trainer.readOf(i) : null; sp.read.text = r && r.hands >= 4 ? `V${r.vpip} P${r.pfr}` : ""; });
+  }
+  private send(m: Move) { if (this.busy) return; if (m.t !== "next") this.trainer.moved(m); this.busy = true; this.legal = []; this.refresh(); this.hooks.submit(m); }
   private refresh() {
     const v = this.view; if (!v) return;
     for (let s = 0; s < this.n; s++) gsap.to(this.seats[s]!.ring, { alpha: !v.over && !this.handDone && v.turn === s ? 1 : 0, duration: 0.25 });
     this.controls.innerHTML = "";
     const mineTurn = !this.busy && this.legal.length > 0;
     const nextMove = this.legal.find((m) => m.t === "next");
+    if (mineTurn && !nextMove) this.trainer.turn(v, this.legal); else { this.trainer.idle(); if (nextMove) this.trainer.handEnd(); }
+    this.updateReads();
     if (mineTurn && nextMove) {
       const row = document.createElement("div"); row.className = "hrow";
       const b = document.createElement("button"); b.className = "btn primary big"; b.textContent = t("hNextHand"); b.onclick = () => this.send(nextMove); row.append(b); this.controls.append(row);
