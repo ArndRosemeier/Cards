@@ -38,10 +38,11 @@ function noteText(n: Note, names: string[], you: number): string {
     case "draw": { const d: string[] = []; if (v.flush) d.push(tt("dFlush")); if (v.str === "oesd") d.push(tt("dOesd")); else if (v.str === "gutshot") d.push(tt("dGut")); if (v.over) d.push(tt("dOver")); return tt("draw", { ...v, d: d.join(" + ") }); }
     case "texture": return [tt(v.wet === "wet" ? "texWet" : v.wet === "medium" ? "texMed" : "texDry"), v.paired ? tt("texPaired") : ""].filter(Boolean).join(" ");
     case "oppRange": return tt("oppRange", { ...v, name: Number(v.seat) === you ? tt("you") : names[Number(v.seat)] ?? "" });
+    case "bluff": return tt(Number(v.seen) < 0 ? "bluff0" : "bluff", v);
     default: return tt(n.k, v);
   }
 }
-const noteOrder = ["chartOpen", "limpers", "borderline", "sbComplete", "facing", "oppRange", "made", "draw", "texture", "odds", "eq", "mdf", "bluffOdds", "multiway", "ip", "oop", "sprLow", "sprHigh", "short", "behind"];
+const noteOrder = ["chartOpen", "limpers", "borderline", "sbComplete", "facing", "oppRange", "made", "draw", "texture", "odds", "eq", "mdf", "bluffOdds", "multiway", "headsUp", "foldedAround", "ip", "oop", "sprLow", "sprHigh", "short", "behind"];
 
 /** The coach panel next to the table: facts, equity bar, EV of every action, advice; feedback after the move; hand review; session tally. */
 export class TrainerUI {

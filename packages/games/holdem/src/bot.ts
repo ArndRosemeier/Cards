@@ -2,6 +2,7 @@ import { makeDeck, RANKS, rankOf, suitOf, Rng, type Bot, type Card } from "@card
 import { bestScore } from "./eval.ts";
 import type { Move, View } from "./rules.ts";
 import { BANTER, fitsMove } from "./banter.ts";
+import { handPercent, openPercent } from "./coach.ts";
 
 const rv = (c: Card) => RANKS.indexOf(rankOf(c)) + 2;
 
@@ -159,6 +160,7 @@ export function createHoldemBot(persona?: Persona): Bot<View, Move> & { say(): s
         }
         const s = seen.get(o);
         if (s && s.acts >= 5) { const ar = s.aggr / s.acts; if (s.acts >= 8 && ar > 0.75) k = Math.max(1, Math.ceil(k / 3)); else if (ar > 0.7) k = Math.max(1, Math.ceil(k / 2)); else if (ar > 0.5) k = Math.max(1, k - 1); else if (ar < 0.2 && bet > 0) k += 1; }
+        if (opponents.length === 1) k = Math.max(1, k - 1);          // one opponent left: his range is wider than a bet suggests (bluffs, steals)
         return Math.min(8, k);
       });
       const eqSamples = n > 3 ? 110 : 150;
@@ -195,9 +197,13 @@ export function createHoldemBot(persona?: Persona): Bot<View, Move> & { say(): s
           return eq > odds + 0.03 && (callMove || raises.length) ? (callMove ?? shove()!) : (foldMove ?? safe());
         }
         if (unraised) {
-          const open = 0.5 - 0.17 * pos - 0.02 * Math.max(0, 5 - live.length) - 0.5 * loose;
-          if (hs >= open + 0.02 * (n - 1) && raises.length && (aggr >= 1 || rng.next() < aggr)) return sized(1.4 + rng.next() * 0.6) ?? safe();
-          if (hs >= open - 0.1 && callMove && toCall <= bb && toCall > 0 && pos > 0.4 && rng.next() < 0.6) return callMove;
+          // a solid opening range by the number of players still to act behind (the same table the trainer teaches), a bit tighter than the chart
+          const ix = live.indexOf(me), after = ix >= 2 ? [...live.slice(ix + 1), live[0]!, live[1]!] : ix === 0 ? [live[1]!] : [];
+          const behind = after.filter((i) => v.inHand[i] && !v.allIn[i]).length;
+          const headsUp = live.length === 2, limpers = v.bets.filter((b, i) => b === bb && live.indexOf(i) >= 2).length;
+          const openPct = (headsUp ? 70 : behind === 0 ? (limpers ? 14 : 0) : openPercent(behind)) * 0.9 * (1 + 2.5 * loose), hp = handPercent(v.hand);
+          if (hp < openPct && raises.length && (aggr >= 1 || rng.next() < aggr)) return sized((1.4 + rng.next() * 0.6) + 0.4 * limpers) ?? safe();
+          if (hp < openPct + 14 && callMove && toCall <= bb && toCall > 0 && rng.next() < 0.45) return callMove;
           if (checkMove) return checkMove;
           // a cheap price is always worth it: compare a rough equity against the pot odds, and never throw a pair away for under a big blind
           const eqPre = Math.pow(hs, 1 + 0.15 * (n - 1)) * 0.9 + 0.08;

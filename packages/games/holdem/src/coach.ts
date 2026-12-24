@@ -66,7 +66,7 @@ const OPEN_BY_BEHIND: Record<number, number> = { 1: 40, 2: 45, 3: 28, 4: 22, 5: 
 export const openPercent = (behind: number, headsUp = false): number => (headsUp ? 75 : OPEN_BY_BEHIND[Math.max(1, Math.min(9, behind))]!);
 
 // ---------------------------------------------------------------- equity against ranges
-export interface Opp { seat: number; pct: number; narrow: number }
+export interface Opp { seat: number; pct: number; narrow: number; /** checked on this street: a weaker range that folds more */ checked?: boolean; /** observed share of bets this player folded to (null until it has faced enough of them) */ foldRate?: number | null }
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 
 /** Equity of `hole` on `board` against opponents holding hands from top-`pct` ranges; `narrow` (< 1) keeps only the best part of the range on this board. */
@@ -169,22 +169,24 @@ export interface Analysis {
 export type GradeName = "best" | "good" | "inaccuracy" | "mistake" | "blunder";
 export interface Grade { grade: GradeName; lossBB: number; chosen: Option; best: Option; notes: Note[]; analysis: Analysis }
 
-interface Stat { hands: number; vpip: number; pfr: number; bets: number; calls: number }
+interface Stat { hands: number; vpip: number; pfr: number; bets: number; calls: number; faced: number; folded: number }
 const sameMove = (a: Move, b: Move) => a.t === b.t && (a.t !== "raise" || (b as { to: number }).to === a.to);
 
 export class Coach {
   private stats = new Map<number, Stat>();
-  private ranges = new Map<number, { pct: number; narrow: number; acted: boolean }>();
-  private pot = 0; private pre = true; private raises = 0; private limps = 0;
+  private ranges = new Map<number, { pct: number; narrow: number; acted: boolean; checked?: boolean }>();
+  private streetBet = false; private pot = 0; private pre = true; private raises = 0; private limps = 0;
   private dealer = 0; private out: boolean[] = []; private you = 0; private vp = new Set<number>(); private pf = new Set<number>();
   private seed = 1;
 
-  private stat(seat: number): Stat { let s = this.stats.get(seat); if (!s) { s = { hands: 0, vpip: 0, pfr: 0, bets: 0, calls: 0 }; this.stats.set(seat, s); } return s; }
+  private stat(seat: number): Stat { let s = this.stats.get(seat); if (!s) { s = { hands: 0, vpip: 0, pfr: 0, bets: 0, calls: 0, faced: 0, folded: 0 }; this.stats.set(seat, s); } return s; }
   /** Observed habits of a seat (null until it has played a few hands). Percent values. */
   readOf(seat: number): { hands: number; vpip: number; pfr: number; af: number | null } | null {
     const s = this.stats.get(seat); if (!s || s.hands < 1) return null;
     return { hands: s.hands, vpip: Math.round((100 * s.vpip) / s.hands), pfr: Math.round((100 * s.pfr) / s.hands), af: s.calls ? Math.round((10 * s.bets) / s.calls) / 10 : s.bets ? 99 : null };
   }
+  /** how often this player folded when facing a bet after the flop (null with fewer than 5 such spots) */
+  private foldRate(seat: number): number | null { const s = this.stats.get(seat); return s && s.faced >= 5 ? s.folded / s.faced : null; }
   reset() { this.stats.clear(); this.ranges.clear(); }
 
   /** Feed every update the table delivers (events are what the player could see). */
@@ -192,11 +194,11 @@ export class Coach {
     const v = u.view; this.you = typeof v.you === "number" ? v.you : 0; this.out = v.out.slice(); this.dealer = v.dealer;
     for (const ev of u.events) {
       if (ev.t === "newHand") {
-        this.pot = 0; this.pre = true; this.raises = 0; this.limps = 0; this.vp = new Set(); this.pf = new Set(); this.dealer = ev.dealer; this.seed = (ev.hand * 7919 + 13) >>> 0;
+        this.pot = 0; this.streetBet = false; this.pre = true; this.raises = 0; this.limps = 0; this.vp = new Set(); this.pf = new Set(); this.dealer = ev.dealer; this.seed = (ev.hand * 7919 + 13) >>> 0;
         this.ranges.clear(); for (let i = 0; i < v.out.length; i++) this.ranges.set(i, { pct: 100, narrow: 1, acted: false });
       } else if (ev.t === "dealHole") this.stat(ev.seat).hands++;
       else if (ev.t === "blind") this.pot += ev.amount;
-      else if (ev.t === "community") this.pre = false;
+      else if (ev.t === "community") { this.pre = false; this.streetBet = false; for (const r of this.ranges.values()) r.checked = false; }
       else if (ev.t === "act") this.onAct(ev);
     }
   }
@@ -216,8 +218,13 @@ export class Coach {
         r.pct = Math.min(r.pct, this.raises === 1 ? Math.round(0.5 * base + 0.5 * obs) : base);
         void name;
       }
-    } else if (ev.seat !== this.you) {
-      if (ev.action === "raise" || ev.action === "allin") {
+    } else {
+      if (ev.seat !== this.you && this.streetBet) { st.faced++; if (ev.action === "fold") st.folded++; }
+      if (ev.action === "raise" || ev.action === "allin") this.streetBet = true;
+    }
+    if (!this.pre && ev.seat !== this.you) {
+      if (ev.action === "check") r.checked = true;
+      else if (ev.action === "raise" || ev.action === "allin") {
         st.bets++; const f = ev.amount / potBefore;
         r.narrow *= ev.action === "allin" ? 0.4 : f < 0.4 ? 0.72 : f < 0.8 ? 0.56 : f < 1.3 ? 0.44 : 0.32;
       } else if (ev.action === "call") { st.calls++; r.narrow *= 0.68; }
@@ -238,7 +245,7 @@ export class Coach {
       if (!inHand[i]) continue;
       const r = this.ranges.get(i) ?? { pct: 100, narrow: 1, acted: false };
       const acted = street === "preflop" ? r.acted : true;   // post-flop everybody left counts
-      if (acted) opponents.push({ seat: i, pct: r.pct, narrow: street === "preflop" ? 1 : r.narrow });
+      if (acted) opponents.push({ seat: i, pct: r.pct, narrow: street === "preflop" ? 1 : r.narrow, checked: street !== "preflop" && !!r.checked, foldRate: this.foldRate(i) });
       else yetToAct++;
     }
     // postflop opponents who have not bet or called this hand keep their preflop range; all-in-for-less cases are ignored
@@ -265,7 +272,9 @@ export class Coach {
     const options: Option[] = [];
     const chartMode = unopened && street === "preflop";
     const add = (move: Move, label: Option["label"], ev: number | null, to?: number, size?: number) => options.push({ move, label, to, size, ev, evBB: ev === null ? null : Math.round((ev / bb) * 100) / 100 });
-    const raises = legal.filter((m): m is Extract<Move, { t: "raise" }> => m.t === "raise");
+    // when every opponent still in the hand is all-in nobody can answer a raise: raising is the same as calling, so it is not offered
+    const someoneCanAct = opponents.some((o) => !view.allIn[o.seat]) || yetToAct > 0 || inHand.some((x, i) => x && !view.allIn[i] && !opponents.some((o) => o.seat === i));
+    const raises = someoneCanAct ? legal.filter((m): m is Extract<Move, { t: "raise" }> => m.t === "raise") : [];
     const fold = legal.find((m) => m.t === "fold"), check = legal.find((m) => m.t === "check"), call = legal.find((m) => m.t === "call");
     const myBet = view.bets[me]!;
     const evCall = (): number => (R * equity * (pot + toCall)) - toCall;
@@ -274,7 +283,15 @@ export class Coach {
       const mdf = clamp((P + toCall) / (P + toCall + r), 0.05, 0.95), nOpp = Math.max(1, opponents.length || 1);
       const allIn = to >= myBet + stack;
       // opponents fold less often than theory asks (a real range keeps its good hands), and players still to act can wake up behind
-      const pFold = Math.pow((1 - mdf) * 0.75, nOpp) * Math.pow(0.85, yetToAct), callers = pFold < 0.999 ? Math.max(1, (nOpp * mdf) / (1 - pFold)) : 1;
+      // opponents fold a little less often than theory asks (a real range keeps its good hands); a player who just checked has a weaker
+      // range and folds more; players still to act can wake up behind. All of it only moves the fold chance by a few points.
+      let pFold = Math.pow(0.85, yetToAct);
+      for (const o of opponents.length ? opponents : [{ checked: false, foldRate: null as number | null }]) {
+        let f = (1 - mdf) * (o.checked ? 1.2 : 0.92);
+        if (o.foldRate != null) f = 0.5 * f + 0.5 * o.foldRate;                  // what this player has actually done against bets
+        pFold *= clamp(f, 0.03, 0.97);
+      }
+      const callers = pFold < 0.999 ? Math.max(1, (nOpp * mdf) / (1 - pFold)) : 1;
       const eqC = opponents.length ? rangeEquity(hole, board, opponents, rng, optSamples, mdf) : 1;
       const Rr = allIn || street === "river" ? 1 : Math.min(1, R + 0.05);
       return { ev: pFold * P + (1 - pFold) * (Rr * eqC * (P + I + callers * r) - I), size: r / (P + toCall) };
@@ -330,7 +347,13 @@ export class Coach {
     if (need !== null) notes.push({ k: "odds", v: { need: Math.round(need * 100), eq: Math.round(equity * 100) } });
     else if (!chartMode) notes.push({ k: "eq", v: { eq: Math.round(equity * 100) } });
     if (toCall === 0 && street !== "preflop" && raises.length) { const half = 0.5 / 1.5, three = 0.75 / 1.75; notes.push({ k: "bluffOdds", v: { half: Math.round(half * 100), three: Math.round(three * 100) } }); }
+    if (street !== "preflop" && !chartMode && best.label === "raise" && equity < 0.3) {
+      const fr = opponents.map((o) => o.foldRate).filter((x): x is number => x != null);
+      notes.push({ k: "bluff", v: { need: Math.round(((best.to ?? 0) - myBet - toCall) / (pot + (best.to ?? 0) - myBet) * 100), seen: fr.length ? Math.round((100 * fr.reduce((a, b) => a + b, 0)) / fr.length) : -1 } });
+    }
     if (toCall > 0 && street !== "preflop") notes.push({ k: "mdf", v: { mdf: Math.round(((pot - toCall) / pot) * 100) } });
+    if (street !== "preflop" && opponents.length === 1) notes.push({ k: "headsUp" });
+    if (street === "preflop" && liveCount - 1 - (inHand.filter(Boolean).length) >= 3) notes.push({ k: "foldedAround", v: { n: liveCount - 1 - inHand.filter(Boolean).length } });
     if (opponents.length > 1 && !chartMode) notes.push({ k: "multiway", v: { n: opponents.length } });
     if (!chartMode) notes.push({ k: inPosition ? "ip" : "oop" });
     if (spr < 2 && street !== "preflop") notes.push({ k: "sprLow", v: { spr: Math.round(spr * 10) / 10 } });
@@ -342,7 +365,9 @@ export class Coach {
 
   /** Grade a move the player made in the situation `a` described. */
   grade(a: Analysis, move: Move): Grade {
-    const chosen = a.options.find((o) => sameMove(o.move, move)) ?? a.options[0]!;
+    const chosen = a.options.find((o) => sameMove(o.move, move))
+      ?? (move.t === "raise" ? a.options.find((o) => o.label === "call") ?? a.options.find((o) => o.label === "check") : undefined)   // a raise nobody can answer is a call
+      ?? a.options[0]!;
     const notes: Note[] = [];
     let loss = 0;
     if (a.chart) {
@@ -368,7 +393,7 @@ export class Coach {
       if (chosen.label === "raise" && a.best.label === "raise" && loss > 0) notes.push({ k: "sizeOff", v: { size: Math.round(((a.best.to ?? 0) / a.bb) * 10) / 10 } });
     }
     const tol = (x: number) => Math.max(x, (a.chart ? 0 : (0.04 * a.pot) / a.bb));
-    const grade: GradeName = loss <= 0.001 && sameMove(a.best.move, move) ? "best" : loss <= tol(0.15) ? "good" : loss <= tol(0.5) ? "inaccuracy" : loss <= Math.max(1.6, (0.3 * a.pot) / a.bb) ? "mistake" : "blunder";
+    const grade: GradeName = loss <= 0.001 && sameMove(a.best.move, chosen.move) ? "best" : loss <= tol(0.15) ? "good" : loss <= tol(0.5) ? "inaccuracy" : loss <= Math.max(1.6, (0.3 * a.pot) / a.bb) ? "mistake" : "blunder";
     const sizing = !a.chart && chosen.label === "raise" && a.best.label === "raise";
     return { grade: sizing && (grade === "mistake" || grade === "blunder") ? "inaccuracy" : grade, lossBB: Math.round(loss * 100) / 100, chosen, best: a.best, notes, analysis: a };
   }
